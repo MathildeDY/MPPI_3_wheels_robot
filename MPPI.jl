@@ -51,11 +51,37 @@ end
 function final_cost(X, P)
     x, y = X[1,:], X[2,:]
 
-    # dN = || p - pN ||
+    # dN^2 = || p - pN ||^2
     dN = (x .- P.goal[1]).^2 .+ (y .- P.goal[2]).^2
     Φ = P.ωf .* dN
 
     return Φ
+end
+
+function mppi_iteration(x0, U, P)
+    K, N = P.K, P.N
+    ε = zeros(2, K, N) # Effective perturbation
+    S  = zeros(K) # Cost of rollouts
+    # Copy of actual position (x0)
+    X  = repeat(reshape(x0, 4, 1), 1, K) # 1. x0 is now a column vector 2. column vector is duplicated K times to have a 4xK matrix
+
+    for t in 1:N
+        εt = P.Lc * randn(2, K) # Random perturbation
+        # Saturation
+        Usat = clamp(U[:,t] .+ ϵt, P.umin, P.umax)
+        ϵ[:,:,t] = Usat .- U[:,t]
+
+        # K Rollouts (because X is matrix of 1xK)
+        X = kinematic_equation(X, Usat, P)
+        # Cost of each Rollout
+        q, col = cost_step(X,Usat[1,:],P)
+        # Sum of equation 6
+        S .+= q .+ P.λ .* vec(U[:,t]' * inv(P.Σ) * ϵt)
+    end
+    # Last part of S calculation
+    S .+= final_cost(X, P)
+
+    # 
 end
 
 P = (
@@ -63,34 +89,27 @@ P = (
     D = 0.5,   
     dt = 0.1,
     Vmin = 0.0, Vmax = 3.0,
-    gmin = -1.5, gmax = 1.5, 
+    γmin = -1.5, γmax = 1.5, 
     psimax = 0.6,
+    umin = [0.0, -1.5], # [Vmin, γmin]
+    umax = [3.0, 1.5], # [Vmax, γmax]
 
     # Environnement
-    goal  = [10.0, 10.0],
-    tolerance   = 0.25,
+    goal = [10.0, 10.0],
+    tolerance = 0.25,
     arena = (-1.0, 11.0),
     # x, y, R
     obstacles = [(2.5, 2.5, 1.0), (4.0, 7.0, 1.2), (7.0, 4.5, 1.3), (7.5, 8.0, 0.8)],
-    margin  = 0.2,
+    margin = 0.2,
 
     # Cost
     ωd = 1.0, ωv = 0.5, vref = 2.0, kv = 1.0, ωf = 10.0, Ccol = 1e4,
+
+    # MPPI parameters
+    K = 1000, N = 30, λ = 1,
+    Σ = Diagonal([1.1^2, 0.8^2]),
+    Lc = Diagonal([1.1, 0.8]),  # Σ = Lc * Lc'
 )
-
-# Test cost
-
-# 3 rollouts : one far from everything , one in obstacle 1, one outside of arena
-X = [0.0  2.5  12.0;
-     0.0  2.5   5.0;
-     0.0  0.0   0.0;
-     0.0  0.0   0.0]
-V = [1.0, 1.0, 1.0]
-
-q, col = cost_step(X, V, P)
-println(col) # expected : Bool[0, 1, 1]
-println(q) # expected : [200.5, 10113.0, 10049.5]
-phi = final_cost(X, P) # expected : ≈ [2000.0, 1125.0, 290.0]
 
 # x, y, vehicle_orientation, steering_angle
 # pos = reshape([0.0,0.0, pi/4, 0.0], 4, 1)
@@ -100,9 +119,3 @@ phi = final_cost(X, P) # expected : ≈ [2000.0, 1125.0, 290.0]
 # K = 5 # Rollouts nb
 # N = 4 # Prediction step nb
 # epsilon = 0.25; # Error tolerance
-
-# for k in 1:K
-#     x = pos
-#     Sk = 0
-#     epsilon = rand()
-# end
