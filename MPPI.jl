@@ -1,4 +1,5 @@
 using LinearAlgebra
+using Random
 using Plots
 
 # return true if collision, false otherwise
@@ -60,16 +61,17 @@ end
 
 function mppi_iteration(x0, U, P)
     K, N = P.K, P.N
-    ε = zeros(2, K, N) # Effective perturbation
+    ϵ = zeros(2, K, N) # Effective perturbation
     S  = zeros(K) # Cost of rollouts
     # Copy of actual position (x0)
     X  = repeat(reshape(x0, 4, 1), 1, K) # 1. x0 is now a column vector 2. column vector is duplicated K times to have a 4xK matrix
 
     for t in 1:N
-        εt = P.Lc * randn(2, K) # Random perturbation
+        ϵt = P.Lc * randn(2, K) # Random perturbation
         # Saturation
-        Usat = clamp(U[:,t] .+ ϵt, P.umin, P.umax)
-        ϵ[:,:,t] = Usat .- U[:,t]
+        Usat = clamp.(U[:,t] .+ ϵt, P.umin, P.umax)
+        ϵt = Usat .- U[:,t]
+        ϵ[:,:,t] = ϵt
 
         # K Rollouts (because X is matrix of 1xK)
         X = kinematic_equation(X, Usat, P)
@@ -81,7 +83,19 @@ function mppi_iteration(x0, U, P)
     # Last part of S calculation
     S .+= final_cost(X, P)
 
-    # 
+    # Weights
+    ρ = minimum(S)
+    ωk = exp.(-(S .- ρ) ./ P.λ)
+    ωk ./= sum(ωk) # exp(-(S .- ρ) ./ P.λ) / sum(exp(-(S .- ρ) ./ P.λ))
+
+    # Update command
+    for t in 1:N
+        U[:,t] .+= ϵ[:,:,t] * ωk
+    end
+    # Saturation command
+    U .= clamp.(U, P.umin, P.umax)
+
+    return U
 end
 
 P = (
@@ -106,16 +120,16 @@ P = (
     ωd = 1.0, ωv = 0.5, vref = 2.0, kv = 1.0, ωf = 10.0, Ccol = 1e4,
 
     # MPPI parameters
-    K = 1000, N = 30, λ = 1,
+    K = 1000, N = 30, λ = 1.0,
     Σ = Diagonal([1.1^2, 0.8^2]),
     Lc = Diagonal([1.1, 0.8]),  # Σ = Lc * Lc'
 )
 
 # x, y, vehicle_orientation, steering_angle
-# pos = reshape([0.0,0.0, pi/4, 0.0], 4, 1)
-# u  = reshape([1.0, 0.2], 2, 1)
-# pos_destination = reshape([10.0,10.0], 2, 1)
+pos = [0.0, 0.0, pi/4, 0.0]
 
-# K = 5 # Rollouts nb
-# N = 4 # Prediction step nb
-# epsilon = 0.25; # Error tolerance
+U = zeros(2, P.N)
+U[1, :] .= 1.0          # initialisation : V = 1 m/s, γ = 0 sur tout l'horizon
+
+U = mppi_iteration(pos, U, P)
+println("u0 = ", U[:, 1])
