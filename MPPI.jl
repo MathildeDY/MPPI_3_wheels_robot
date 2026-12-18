@@ -95,7 +95,67 @@ function mppi_iteration(x0, U, P)
     # Saturation command
     U .= clamp.(U, P.umin, P.umax)
 
-    return U
+    ess = 1 / sum(ωk.^2) # ESS
+
+    return U, ess
+end
+
+function mppi_simulation(x0, P)
+    U = zeros(2, P.N)
+    U[1, :] .= 1.0 # initial command : V = 1 m/s, γ = 0
+    x = copy(x0)
+    Tmax = 40.0
+
+    Xhist = [copy(x)]                  # list of visited states
+    Uhist = Vector{Vector{Float64}}()  # list of applied commands
+    tcalc = Float64[]                  # Time of calculation for each iteration
+
+    for i in 1:round(Int, Tmax / P.dt)
+
+        t0 = time()
+        # One MPPI calculation
+        U, info = mppi_iteration(x, U, P)
+        push!(tcalc, time() - t0)
+
+        # Apply u0 at the vehicle
+        u0 = U[:, 1]
+        x = vec(kinematic_equation(reshape(x, 4, 1), reshape(u0, 2, 1), P))
+
+        # Shift U : (u1, ..., uN-1, uN-1)
+        U = hcat(U[:, 2:end], U[:, end])
+
+        # Saving data
+        push!(Xhist, copy(x))
+        push!(Uhist, u0)
+
+        # If arrived then break
+        if norm(x[1:2] .- P.goal) <= P.tolerance
+            break
+        end
+    end
+
+    X  = reduce(hcat, Xhist) # 4 x (n+1) : one column for each instant
+    Ua = reduce(hcat, Uhist) # 2 x n
+    t  = (0:size(X, 2) - 1) .* P.dt
+    return (X = X, U = Ua, t = t, tcalc = tcalc)
+end
+
+function plot_mppi(R, P)
+    # Plot
+    plt = plot(aspect_ratio = :equal, xlims = P.arena, ylims = P.arena,
+            xlabel = "x (m)", ylabel = "y (m)", title = "MPPI trajectory")
+
+    α = range(0, 2π, length = 100)
+    for (i, (xc, yc, r)) in enumerate(P.obstacles)
+        plot!(plt, xc .+ r .* cos.(α), yc .+ r .* sin.(α), seriestype = :shape,
+            fillcolor = :gray, fillalpha = 0.5, label = i == 1 ? "Obstacles" : "")
+    end
+    scatter!(plt, [P.goal[1]], [P.goal[2]], marker = :star5, ms = 10,
+            color = :green, label = "Objective")
+    plot!(plt, R.X[1, :], R.X[2, :], lw = 2, color = :blue, label = "Vehicle")
+    display(plt)
+
+    println("Arrivée à t = ", R.t[end], " s")
 end
 
 P = (
@@ -125,11 +185,9 @@ P = (
     Lc = Diagonal([1.1, 0.8]),  # Σ = Lc * Lc'
 )
 
+
 # x, y, vehicle_orientation, steering_angle
-pos = [0.0, 0.0, pi/4, 0.0]
+x0 = [0.0, 0.0, π/4, 0.0]
+R  = mppi_simulation(x0, P)
 
-U = zeros(2, P.N)
-U[1, :] .= 1.0          # initialisation : V = 1 m/s, γ = 0 sur tout l'horizon
-
-U = mppi_iteration(pos, U, P)
-println("u0 = ", U[:, 1])
+plot_mppi(R, P)
