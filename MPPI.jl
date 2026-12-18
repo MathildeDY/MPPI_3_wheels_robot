@@ -59,12 +59,16 @@ function final_cost(X, P)
     return Φ
 end
 
-function mppi_iteration(x0, U, P)
+function mppi_iteration(x0, U, P, keep_rollouts = false)
     K, N = P.K, P.N
     ϵ = zeros(2, K, N) # Effective perturbation
     S  = zeros(K) # Cost of rollouts
     # Copy of actual position (x0)
     X  = repeat(reshape(x0, 4, 1), 1, K) # 1. x0 is now a column vector 2. column vector is duplicated K times to have a 4xK matrix
+
+    # Storage for all rollout trajectories (only when requested, for plotting)
+    Xr = keep_rollouts ? zeros(4, K, N + 1) : nothing
+    keep_rollouts && (Xr[:, :, 1] = X)
 
     for t in 1:N
         ϵt = P.Lc * randn(2, K) # Random perturbation
@@ -75,6 +79,7 @@ function mppi_iteration(x0, U, P)
 
         # K Rollouts (because X is matrix of 1xK)
         X = kinematic_equation(X, Usat, P)
+        keep_rollouts && (Xr[:, :, t+1] = X) # save state of every rollout
         # Cost of each Rollout
         q, col = cost_step(X,Usat[1,:],P)
         # Sum of equation 6
@@ -97,10 +102,10 @@ function mppi_iteration(x0, U, P)
 
     ess = 1 / sum(ωk.^2) # ESS
 
-    return U, ess
+    return U, (ess = ess, w = ωk, Xr = Xr)
 end
 
-function mppi_simulation(x0, P)
+function mppi_simulation(x0, P, snap_times = [0.0, 2.0, 5.0])
     U = zeros(2, P.N)
     U[1, :] .= 1.0 # initial command : V = 1 m/s, γ = 0
     x = copy(x0)
@@ -110,12 +115,26 @@ function mppi_simulation(x0, P)
     Uhist = Vector{Vector{Float64}}()  # list of applied commands
     tcalc = Float64[]                  # Time of calculation for each iteration
 
+    ess_hist = Float64[]                 # ESS at each iteration
+    snaps = []                        # rollouts saved at snap_times
+
     for i in 1:round(Int, Tmax / P.dt)
+
+        t_now = (i - 1) * P.dt
+        keep  = any(abs.(t_now .- snap_times) .< P.dt / 2)   # is t_now a snapshot time?
 
         t0 = time()
         # One MPPI calculation
-        U, info = mppi_iteration(x, U, P)
+        U, info = mppi_iteration(x, U, P, keep)
         push!(tcalc, time() - t0)
+        push!(ess_hist, info.ess)
+
+        # Plot purpose
+        if keep
+            # Weighted mean trajectory: sum_k w_k * X_k  -> 4 x (N+1)
+            Xmean = dropdims(sum(info.Xr .* reshape(info.w, 1, :, 1), dims = 2), dims = 2)
+            push!(snaps, (t = t_now, Xr = info.Xr, w = info.w, Xmean = Xmean))
+        end
 
         # Apply u0 at the vehicle
         u0 = U[:, 1]
@@ -137,25 +156,56 @@ function mppi_simulation(x0, P)
     X  = reduce(hcat, Xhist) # 4 x (n+1) : one column for each instant
     Ua = reduce(hcat, Uhist) # 2 x n
     t  = (0:size(X, 2) - 1) .* P.dt
-    return (X = X, U = Ua, t = t, tcalc = tcalc)
+
+    return (X = X, U = Ua, t = t, tcalc = tcalc, ess = ess_hist, snaps = snaps)
 end
 
-function plot_mppi(R, P)
-    # Plot
-    plt = plot(aspect_ratio = :equal, xlims = P.arena, ylims = P.arena,
-            xlabel = "x (m)", ylabel = "y (m)", title = "MPPI trajectory")
-
+# Draw obstacles (gray), collision zone (dotted) and goal on an existing plot
+function plot_obstacles!(plt, P)
     α = range(0, 2π, length = 100)
     for (i, (xc, yc, r)) in enumerate(P.obstacles)
         plot!(plt, xc .+ r .* cos.(α), yc .+ r .* sin.(α), seriestype = :shape,
-            fillcolor = :gray, fillalpha = 0.5, label = i == 1 ? "Obstacles" : "")
+              fillcolor = :gray, fillalpha = 0.5, label = i == 1 ? "Obstacles" : "")
+        plot!(plt, xc .+ (r + P.margin) .* cos.(α), yc .+ (r + P.margin) .* sin.(α),
+              ls = :dot, color = :black, label = "")
     end
     scatter!(plt, [P.goal[1]], [P.goal[2]], marker = :star5, ms = 10,
-            color = :green, label = "Objective")
+             color = :green, label = "Goal")
+    return plt
+end
+
+function plot_mppi(R, P)
+    plt = plot(aspect_ratio = :equal, xlims = P.arena, ylims = P.arena,
+           xlabel = "x (m)", ylabel = "y (m)", title = "MPPI trajectory")
+    plot_obstacles!(plt, P)
     plot!(plt, R.X[1, :], R.X[2, :], lw = 2, color = :blue, label = "Vehicle")
     display(plt)
+    # savefig(plt, "figures/trajectoire.png")
 
-    println("Arrivée à t = ", R.t[end], " s")
+    # --- Q3: rollouts at t = 0, 2, 5 s
+    for s in R.snaps
+        p = plot(aspect_ratio = :equal, xlims = P.arena, ylims = P.arena,
+                xlabel = "x (m)", ylabel = "y (m)", title = "Rollouts at t = $(s.t) s")
+        plot_obstacles!(p, P)
+
+        # All rollouts (1 out of 5 for readability), light gray
+        idx = 1:5:P.K
+        plot!(p, s.Xr[1, idx, :]', s.Xr[2, idx, :]', color = :lightgray, alpha = 0.5, label = "")
+
+        # 10 rollouts with the highest weights, orange
+        best = partialsortperm(s.w, 1:10, rev = true)
+        plot!(p, s.Xr[1, best, :]', s.Xr[2, best, :]', color = :orange, lw = 1.5,
+            label = permutedims(["Highest weights"; fill("", 9)]))
+
+        # Weighted mean trajectory, red
+        plot!(p, s.Xmean[1, :], s.Xmean[2, :], color = :red, lw = 3, label = "Weighted mean")
+
+        # Executed trajectory and current position
+        plot!(p, R.X[1, :], R.X[2, :], color = :blue, ls = :dash, label = "Executed trajectory")
+        scatter!(p, [s.Xr[1, 1, 1]], [s.Xr[2, 1, 1]], color = :blue, ms = 6, label = "")
+        display(p)
+        # savefig(p, "figures/rollouts_t$(round(Int, s.t)).png")
+    end
 end
 
 P = (
