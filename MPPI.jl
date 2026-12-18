@@ -206,7 +206,43 @@ function plot_mppi(R, P)
         display(p)
         # savefig(p, "figures/rollouts_t$(round(Int, s.t)).png")
     end
+
+    # --- Q4: commands with bounds
+    tu = R.t[1:end-1]                        # one command per interval -> n values
+    pV = plot(tu, R.U[1, :], label = "V(t)", ylabel = "V (m/s)")
+    hline!(pV, [P.Vmin, P.Vmax], ls = :dash, color = :red, label = "Bounds")
+    pγ = plot(tu, R.U[2, :], label = "γ(t)", ylabel = "γ (rad/s)", xlabel = "t (s)")
+    hline!(pγ, [P.γmin, P.γmax], ls = :dash, color = :red, label = "Bounds")
+    p_cmd = plot(pV, pγ, layout = (2, 1))
+    display(p_cmd)
+    #savefig(p_cmd, "figures/commandes.png")
+
+    # --- Q5: steering angle and minimum distance to obstacles
+    p_psi = plot(R.t, R.X[4, :], label = "ψ(t)", xlabel = "t (s)", ylabel = "ψ (rad)")
+    hline!(p_psi, [-P.psimax, P.psimax], ls = :dash, color = :red, label = "±ψmax")
+    display(p_psi)
+    #savefig(p_psi, "figures/psi.png")
+
+    dmin = [min_dist_obstacles(R.X[1, j], R.X[2, j], P) for j in axes(R.X, 2)]
+    p_d = plot(R.t, dmin, label = "dmin(t)", xlabel = "t (s)", ylabel = "dmin (m)")
+    hline!(p_d, [P.margin], ls = :dash, color = :red, label = "Collision threshold (margin)")
+    display(p_d)
+    #savefig(p_d, "figures/dmin.png")
+
+    # --- Q6: summary
+    arrived = norm(R.X[1:2, end] .- P.goal) <= P.tolerance
+    t_calc  = R.tcalc[2:end]                 # skip 1st iteration (includes JIT compilation)
+
+    println("Arrival time         : ", arrived ? "$(R.t[end]) s" : "goal not reached")
+    println("Min dist to obstacles: ", round(minimum(dmin), digits = 3), " m (to edge)")
+    println("Mean computation time: ", round(1000 * sum(t_calc) / length(t_calc), digits = 2),
+            " ms / iteration")
+    println("Mean ESS             : ", round(sum(R.ess) / length(R.ess), digits = 2), " / ", P.K)
 end
+
+# Distance from point (x, y) to the closest obstacle edge (negative if inside)
+min_dist_obstacles(x, y, P) =
+    minimum(sqrt((x - xc)^2 + (y - yc)^2) - r for (xc, yc, r) in P.obstacles)
 
 P = (
     # Vehicle paramaters
